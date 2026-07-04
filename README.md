@@ -15,7 +15,7 @@ False positives: 0/5 (0%)** — clean JPEGs, PDFs, ZIPs never flagged
 Fuzz / robustness: 103 malformed inputs → 0 crashes**
 Attack surface: control plane loopback-only**, only honeypot decoys exposed to network
 
-Tests are all benign (EICAR stand-in payloads). Just run `bash tests/run.sh` to see it yourself.
+Tests are all benign (EICAR stand-in payloads). I also test it with real malwares from malware bazaar and it stopped all of it except some apk's and ELF's but it did worked very well . 
 
  Why it's different
 
