@@ -1,53 +1,5 @@
 #!/usr/bin/env python3
-"""
-SentinelFirewall — Endpoint Agent (kernel-assisted, cross-platform)
 
-Deploy on each monitored device (Windows / Linux / macOS). Two jobs:
-
-  1. SENSE — collect a rich per-device snapshot (processes + PID + COMMAND LINE +
-     parent + image path + user, network endpoints, recent downloads, access to
-     credential/cookie stores) and, where a kernel sensor is available, a stream
-     of real-time EVENTS (process exec, outbound connect, file create). It POSTs
-     this to the firewall, whose AttackTechniqueEngine maps it to MITRE ATT&CK.
-
-         POST  https://<firewall>:8443/api/v1/devices/telemetry
-
-  2. RESPOND — the firewall replies (and /api/v1/devices/poll serves) a queue of
-     response COMMANDS the agent executes locally:
-         kill      — terminate a process and its children
-         remediate — kill + DELETE everything the process created (tracked
-                     dropped files + its image if it ran from a volatile dir)
-         isolate   — CUT THE DEVICE OFF THE INTERNET (host firewall: only the
-                     Sentinel firewall stays reachable so we can be released)
-         collect   — TRACE a process: full forensic snapshot (tree, cmdline,
-                     hashes, open files, connections)
-         restore   — lift isolation
-     Results are reported to /api/v1/devices/command-result.
-
-KERNEL SENSORS (best-effort, auto-detected; the agent works without them):
-   Linux   — eBPF via bcc (execve + tcp_connect + file-create tracepoints).
-             Install: apt install -y bpfcc-tools python3-bpfcc
-   Windows — Sysmon Operational event log (EventID 1/3/11). Install Sysmon.
-   Fallback (any OS) — psutil process diffing each cycle.
-The kernel sensor is what lets `remediate` know exactly which files a malicious
-process dropped, so "delete everything this app has done" is precise.
-
-Dependencies:  sudo apt install -y python3-psutil python3-requests   (+ optional bpfcc)
-Config (env):  SENTINEL_URL (default https://127.0.0.1:8443)
-               SENTINEL_API_KEY (required)
-               SENTINEL_INTERVAL    telemetry seconds (default 30)
-               SENTINEL_POLL        command-poll seconds (default 5)
-               SENTINEL_VERIFY_TLS  (default 0 — self-signed; set 1 + a CA in prod)
-               SENTINEL_ALLOW_RESPONSE (default 1 — set 0 for monitor-only)
-               SENTINEL_QUARANTINE_DIR (default /var/lib/sentinel/quarantine or
-                                        %ProgramData%\\Sentinel\\quarantine)
-Run:           SENTINEL_API_KEY=... python3 sentinel-endpoint-agent.py
-Linux service: systemd unit (run as root for kill/isolate/eBPF).
-Windows:       Scheduled Task at boot, run as SYSTEM.
-
-NOTE: the agent only ACTS on commands the firewall signs off on — a compromised
-endpoint cannot self-authorize a response; decisions are made centrally.
-"""
 
 import os
 import sys
