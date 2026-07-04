@@ -84,9 +84,7 @@ if(WITH_EBPF AND CLANG)
   add_custom_target(ebpf_prog ALL DEPENDS ${CMAKE_BINARY_DIR}/xdp_firewall.o)
   message(STATUS "eBPF/XDP program will be compiled (disable with -DWITH_EBPF=OFF)")
 else()
-  # eBPF disabled (either WITH_EBPF=OFF or clang missing). EBPFLoader
-  # degrades gracefully at runtime: XDP acceleration is off, but the
-  # normal packet path and the entire detection pipeline work fine.
+
   add_custom_target(ebpf_prog ALL COMMAND ${CMAKE_COMMAND} -E echo
     "eBPF/XDP disabled - XDP acceleration off (detection pipeline unaffected)")
   if(NOT CLANG)
@@ -220,12 +218,6 @@ endif()
 install(TARGETS sentinel DESTINATION /usr/local/bin)
 install(FILES ${CMAKE_BINARY_DIR}/xdp_firewall.o DESTINATION /usr/local/lib/sentinel OPTIONAL)
 
-# ─────────────────────────────────────────────────────────────────────────
-#  sentinel-gui — native Qt 6 Widgets desktop control panel.
-#  Standalone window that talks to the running firewall over its REST API.
-#  Built as a separate executable so the headless firewall does not depend
-#  on Qt Widgets.
-# ─────────────────────────────────────────────────────────────────────────
 add_executable(sentinel-gui
   gui/SentinelGui.cpp
   gui/SentinelGui.h
@@ -237,12 +229,6 @@ target_link_libraries(sentinel-gui PRIVATE
 )
 install(TARGETS sentinel-gui DESTINATION /usr/local/bin)
 
-# ─────────────────────────────────────────────────────────────────────────
-#  sentinel-manager — central fleet manager (enterprise/ministry deployments).
-#  Headless Qt/C++ service: appliances enroll + heartbeat in; operators drive
-#  it via the embedded console / REST API. Separate executable so it can run on
-#  a dedicated management host independent of the firewall appliance.
-# ─────────────────────────────────────────────────────────────────────────
 add_executable(sentinel-manager
   manager/main.cpp
   manager/FleetStore.cpp
