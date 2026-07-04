@@ -1,7 +1,7 @@
 # SentinelFirewall
 
 A firewall that holds files mid-flight, reverse-engineers them, and lets an AI (Claude) decide BLOCK or ALLOW. Built solo in C++/Qt for Linux.
-
+but it can handle it without claude as well .
  What it actually does:
 
 Instead of just pattern-matching, it runs a full analyst workflow on every suspicious file: signature scan → unpack/decode recursively → disassembly → decompilation → sandbox detonation → behavioral check → then escalates to Claude if it's still unsure.
