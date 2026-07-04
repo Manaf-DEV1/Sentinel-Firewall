@@ -1,0 +1,114 @@
+# ============================================================================
+#  SentinelFirewall appliance — curated package manifest
+#
+#  "Only what the firewall needs" + the offensive tooling its PenTester /
+#  RedTeam / Recon agents reason about. Lines starting with # are comments;
+#  blank lines ignored. build-appliance.sh installs exactly this set into a
+#  minimal Kali (Debian-based) root — nothing else.
+#
+#  Keep this LEAN. Every package is attack surface on a security appliance.
+# ============================================================================
+
+# ── base system (boot + manage a headless host) ─────────────────────────────
+systemd-sysv
+linux-image-amd64
+grub-pc
+init
+udev
+dbus
+openssh-server
+sudo
+ca-certificates
+locales
+kmod
+iproute2
+iputils-ping
+less
+nano
+curl
+jq
+procps
+psmisc
+
+# ── networking + guided setup (the `net` wizard uses nmtui) ──────────────────
+network-manager
+# transparent inline gateway: squid intercepts LAN HTTP/HTTPS and hands it to
+# the firewall's ICAP scanner (`sentinel gateway on`). Off by default.
+# squid-openssl = the SSL-bump-capable build (needed for HTTPS interception);
+# it provides /usr/sbin/squid and supersedes the plain `squid` package.
+squid-openssl
+
+# ── boot splash (shows your logo on boot — only takes effect if you provide
+#    appliance/branding/sentinel-logo.png) ──
+plymouth
+plymouth-label
+
+# ── on-demand GUI: a MINIMAL X to launch the control panel (no desktop/WM) ────
+# The `gui` command runs `startx /opt/sentinel/sentinel-gui` fullscreen. The Qt6
+# Widgets/GUI libraries the binary links are pulled automatically by ldd, so this
+# is only the X server + launcher. Comment this block out for a pure-headless box.
+xserver-xorg-core
+xserver-xorg-video-vesa
+xserver-xorg-video-fbdev
+xserver-xorg-legacy
+# INPUT drivers — without these X has no mouse/keyboard and the GUI is unusable.
+xserver-xorg-input-libinput
+xserver-xorg-input-evdev
+xinit
+x11-xserver-utils
+qt6-qpa-plugins
+fonts-dejavu-core
+
+# ── firewall RUNTIME dependencies (headless — no Qt Widgets/X needed) ────────
+# NOTE: the binary's LINKED libraries (Qt6, OpenSSL, libcapstone, libunicorn,
+# libyara, …) are NOT listed here — build-appliance.sh derives them exactly from
+# the built binary via `ldd`+`dpkg -S`, so we never chase the Debian t64 renames.
+# This section is only the EXEC-time tools the firewall shells out to.
+# detection engines (clamd is a daemon/socket, not a linked lib)
+clamav
+clamav-daemon
+clamav-freshclam
+nftables
+# disassembly / decompilation / sandbox
+rizin
+# rz-ghidra = rizin's Ghidra decompiler plugin (C-pseudocode via pdg/pdgj). If the
+# exact name isn't in the repo the resilient per-package install just skips it and
+# the decompiler runs in disasm+imports mode.
+rz-ghidra
+bubblewrap
+strace
+file
+7zip
+unzip
+# endpoint agent + helpers
+python3
+python3-psutil
+python3-requests
+
+# ── OPTIONAL heavy engines (comment out to shrink the image) ────────────────
+# Windows-PE detonation under Wine (large):
+wine
+# network IDS the RedTeam agent audits:
+suricata
+# simulated-internet for the sandbox:
+inetsim
+
+# ── offensive / security TOOLING (for the agents + operator) ────────────────
+# Curated to the tools the PenTester/Recon agents actually name. NOT full Kali.
+nmap
+masscan
+nikto
+sqlmap
+gobuster
+ffuf
+dirb
+whatweb
+hydra
+netcat-traditional
+tcpdump
+tshark
+bind9-dnsutils
+wfuzz
+theharvester
+recon-ng
+seclists

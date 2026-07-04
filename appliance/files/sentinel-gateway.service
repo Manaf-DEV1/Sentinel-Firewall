@@ -1,0 +1,15 @@
+[Unit]
+Description=SentinelFirewall transparent inline gateway (router + NAT + HTTP malware scanning)
+# Come up after the firewall engine (so the ICAP scanner is listening) and squid.
+After=network-online.target sentinel.service squid.service
+Wants=network-online.target
+Requires=sentinel.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/sentinel-gateway up
+ExecStop=/usr/local/sbin/sentinel-gateway down
+
+[Install]
+WantedBy=multi-user.target

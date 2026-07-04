@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SentinelManager — Fleet Console</title>
+<style>
+  :root { color-scheme: dark; }
+  body { font-family: system-ui, Arial, sans-serif; margin: 0; background:#0f1419; color:#d8dee9; }
+  header { background:#131a24; padding:14px 24px; border-bottom:1px solid #2a3340; }
+  h1 { font-size:18px; margin:0; color:#4aa3df; }
+  main { padding:20px 24px; }
+  .bar { margin:10px 0; display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+  input, button { padding:7px 9px; background:#1a2230; color:#d8dee9; border:1px solid #2a3340; border-radius:4px; font-size:13px; }
+  button { cursor:pointer; }
+  button.primary { background:#1f6feb; border-color:#1f6feb; font-weight:600; }
+  table { border-collapse:collapse; width:100%; margin-top:14px; }
+  th, td { border:1px solid #2a3340; padding:7px 10px; text-align:left; font-size:13px; }
+  th { background:#1a2230; }
+  .on { color:#2ecc71; font-weight:600; } .off { color:#e74c3c; }
+  .muted { color:#7d8794; }
+  #health { font-size:13px; }
+</style>
+</head>
+<body>
+<header><h1>🛡 SentinelManager — Fleet Console</h1></header>
+<main>
+  <div class="bar">
+    <label class="muted">Admin token</label>
+    <input id="tok" size="44" placeholder="paste SENTINEL_MANAGER_ADMIN_TOKEN">
+    <button onclick="save()">Connect</button>
+    <span id="health" class="muted"></span>
+  </div>
+
+  <div class="bar">
+    <label class="muted">New policy</label>
+    <input id="pn" placeholder="name e.g. baseline-strict">
+    <input id="pb" size="40" placeholder='JSON body e.g. {"engines":{"honeypot":true}}'>
+    <button class="primary" onclick="mkpolicy()">Create &amp; push to ALL appliances</button>
+  </div>
+
+  <table id="t">
+    <thead><tr>
+      <th>Appliance</th><th>Host</th><th>Ver</th><th>Status</th>
+      <th>Last seen</th><th>Threats blocked</th><th>Policy</th>
+    </tr></thead>
+    <tbody></tbody>
+  </table>
+  <p class="muted" id="empty" style="display:none">No appliances enrolled yet.</p>
+</main>
+
+<script>
+const tok = () => localStorage.getItem('mtok') || '';
+function save(){ localStorage.setItem('mtok', document.getElementById('tok').value.trim()); load(); }
+const hdr = () => ({ 'Authorization': 'Bearer ' + tok(), 'Content-Type': 'application/json' });
+
+async function load(){
+  const hEl = document.getElementById('health');
+  try {
+    const h = await (await fetch('/api/v1/manager/health', {headers: hdr()})).json();
+    if (h.error) throw new Error(h.error);
+    hEl.textContent = `— ${h.appliances_online}/${h.appliances_total} online · ${h.policies} policies`;
+    hEl.className = 'on';
+    const a = await (await fetch('/api/v1/manager/appliances', {headers: hdr()})).json();
+    const rows = a.appliances || [];
+    const tb = document.querySelector('#t tbody'); tb.innerHTML = '';
+    document.getElementById('empty').style.display = rows.length ? 'none' : 'block';
+    rows.forEach(x => {
+      const tr = tb.insertRow();
+      tr.innerHTML =
+        `<td title="${x.id}">${(x.id||'').slice(0,12)}</td>` +
+        `<td>${x.hostname||''}</td><td>${x.version||''}</td>` +
+        `<td class="${x.online?'on':'off'}">${x.online?'online':'offline'}</td>` +
+        `<td>${x.last_seen||''}</td><td>${x.threats_blocked??0}</td>` +
+        `<td>${x.policy_id||'—'}</td>`;
+    });
+  } catch(e) { hEl.textContent = '— not connected (check admin token)'; hEl.className = 'off'; }
+}
+
+async function mkpolicy(){
+  let body = {};
+  const raw = document.getElementById('pb').value.trim();
+  if (raw) { try { body = JSON.parse(raw); } catch(e) { alert('Policy body must be valid JSON'); return; } }
+  const name = document.getElementById('pn').value.trim();
+  if (!name) { alert('Policy name required'); return; }
+  const p = await (await fetch('/api/v1/manager/policies',
+      {method:'POST', headers: hdr(), body: JSON.stringify({name, body})})).json();
+  if (p.policy_id) {
+    await fetch('/api/v1/manager/assign',
+      {method:'POST', headers: hdr(), body: JSON.stringify({appliance_id:'*', policy_id:p.policy_id})});
+    document.getElementById('pn').value = ''; document.getElementById('pb').value = '';
+    load();
+  } else { alert('Failed: ' + (p.error||'unknown')); }
+}
+
+document.getElementById('tok').value = tok();
+load();
+setInterval(load, 10000);
+</script>
+</body>
+</html>

@@ -1,0 +1,171 @@
+#!/usr/bin/env bash
+# ============================================================================
+#  sentinel-gateway — bring SentinelFirewall up/down as a TRANSPARENT INLINE
+#  GATEWAY: router + NAT for the LAN, with every download scanned by the
+#  firewall engine (squid intercept -> ICAP RESPMOD -> scan -> allow/block).
+#
+#      sentinel-gateway up | down | status
+#      sentinel-gateway https on|off      # HTTPS interception (SSL-bump)
+#      sentinel-gateway ca                # print the CA clients must trust
+#      sentinel-gateway set KEY VALUE     # edit /etc/sentinel/gateway.conf
+#      sentinel-gateway config            # show current config
+#
+#  Config (optional) in /etc/sentinel/gateway.conf, e.g.:
+#      WAN_IF=eth0          # uplink to the internet (or "auto" = default route)
+#      LAN_IF=eth1          # the protected LAN segment
+#      LAN_CIDR=10.10.10.1/24
+#      SQUID_PORT=3129      # HTTP intercept port
+#      SQUID_SPORT=3130     # HTTPS (ssl-bump) intercept port
+# ============================================================================
+set -uo pipefail
+
+CONF=/etc/sentinel/gateway.conf
+WAN_IF=eth0; LAN_IF=eth1; LAN_CIDR=10.10.10.1/24; SQUID_PORT=3129; SQUID_SPORT=3130
+[ -r "$CONF" ] && . "$CONF"
+[ "${WAN_IF:-}" = "auto" ] && WAN_IF=$(ip route show default 2>/dev/null | awk '/default/{print $5; exit}')
+WAN_IF=${WAN_IF:-eth0}
+
+SQUID_CONF=/etc/squid/squid.conf
+SSL_DIR=/etc/squid/ssl
+SSL_DB=/var/lib/squid/ssl_db
+CERTGEN=/usr/lib/squid/security_file_certgen
+
+https_in_conf() { grep -q '^https_port' "$SQUID_CONF" 2>/dev/null; }
+
+# Flush + (re)install the LAN redirect rules. HTTP always; HTTPS only when
+# ssl-bump is configured (otherwise :443 would be redirected to a dead port).
+apply_redirects() {
+  nft list table ip sentinel_gw >/dev/null 2>&1 || return 0
+  nft flush chain ip sentinel_gw prerouting 2>/dev/null || true
+  nft add rule ip sentinel_gw prerouting iifname "$LAN_IF" tcp dport 80 redirect to :$SQUID_PORT
+  if https_in_conf; then
+    nft add rule ip sentinel_gw prerouting iifname "$LAN_IF" tcp dport 443 redirect to :$SQUID_SPORT
+  fi
+}
+
+gw_up() {
+  command -v nft >/dev/null 2>&1 || { echo "[gateway] nftables missing"; exit 1; }
+  # 1. LAN address — via NetworkManager so it survives reboots (manual `ip addr`
+  #    gets wiped by NM). Falls back to plain `ip` if nmcli isn't present.
+  if command -v nmcli >/dev/null 2>&1; then
+    nmcli -t -f NAME con show 2>/dev/null | grep -qx sentinel-lan \
+      || nmcli con add type ethernet ifname "$LAN_IF" con-name sentinel-lan ip4 "$LAN_CIDR" >/dev/null 2>&1 || true
+    nmcli con up sentinel-lan >/dev/null 2>&1 || true
+  else
+    ip addr replace "$LAN_CIDR" dev "$LAN_IF" 2>/dev/null || true
+    ip link set "$LAN_IF" up 2>/dev/null || true
+  fi
+  # 2. Routing
+  sysctl -w net.ipv4.ip_forward=1 >/dev/null
+  # 3. NAT + transparent-download redirect in OUR OWN nft table (never clobbers
+  #    the engine's rules; tearing down = delete this one table).
+  nft delete table ip sentinel_gw 2>/dev/null || true
+  nft add table ip sentinel_gw
+  nft "add chain ip sentinel_gw postrouting { type nat hook postrouting priority 100 ; }"
+  nft "add rule  ip sentinel_gw postrouting oifname \"$WAN_IF\" masquerade"
+  nft "add chain ip sentinel_gw prerouting  { type nat hook prerouting priority -100 ; }"
+  apply_redirects
+  # 4. The scanning proxy
+  systemctl enable --now squid >/dev/null 2>&1 || systemctl start squid >/dev/null 2>&1 || squid >/dev/null 2>&1 || true
+  echo "[gateway] UP — LAN $LAN_IF ($LAN_CIDR) -> NAT/scan -> WAN $WAN_IF"
+  if https_in_conf; then
+    echo "[gateway] HTTP+HTTPS from the LAN is intercepted and scanned. Clients must trust the CA ('sentinel gateway ca')."
+  else
+    echo "[gateway] HTTP from the LAN is intercepted and scanned. Enable HTTPS too with 'sentinel gateway https on'."
+  fi
+}
+
+gw_down() {
+  nft delete table ip sentinel_gw 2>/dev/null || true
+  sysctl -w net.ipv4.ip_forward=0 >/dev/null
+  systemctl stop squid >/dev/null 2>&1 || true
+  echo "[gateway] DOWN — forwarding off, NAT/redirect removed, squid stopped."
+}
+
+gw_status() {
+  echo "WAN=$WAN_IF   LAN=$LAN_IF ($LAN_CIDR)   http:$SQUID_PORT  https:$SQUID_SPORT"
+  printf 'ip_forward : %s\n' "$(sysctl -n net.ipv4.ip_forward 2>/dev/null)"
+  printf 'squid      : %s\n' "$(systemctl is-active squid 2>/dev/null || echo inactive)"
+  if https_in_conf; then echo 'https-bump : configured'; else echo 'https-bump : off'; fi
+  if ss -ltn 2>/dev/null | grep -q ':1344'; then echo 'ICAP :1344 : listening'; else echo 'ICAP :1344 : DOWN'; fi
+  nft list table ip sentinel_gw 2>/dev/null | grep -E 'masquerade|redirect' || echo '(no gateway nft rules active)'
+}
+
+# ── HTTPS interception (SSL-bump) ───────────────────────────────────────────
+https_setup_ca() {
+  mkdir -p "$SSL_DIR" /var/lib/squid
+  if [ ! -f "$SSL_DIR/ca.pem" ]; then
+    openssl genrsa -out "$SSL_DIR/ca.key" 2048 2>/dev/null
+    openssl req -new -x509 -days 3650 -key "$SSL_DIR/ca.key" \
+      -out "$SSL_DIR/ca.crt" -subj /CN=SentinelFirewall-Gateway-CA 2>/dev/null
+    cat "$SSL_DIR/ca.key" "$SSL_DIR/ca.crt" > "$SSL_DIR/ca.pem"
+    chmod 400 "$SSL_DIR/ca.key" "$SSL_DIR/ca.pem"
+  fi
+  [ -d "$SSL_DB" ] || "$CERTGEN" -c -s "$SSL_DB" -M 4MB >/dev/null 2>&1
+  chown -R proxy:proxy "$SSL_DIR" "$SSL_DB" 2>/dev/null || true
+}
+
+https_enable() {
+  command -v openssl >/dev/null 2>&1 || { echo "[gateway] openssl missing"; return 1; }
+  if [ ! -x "$CERTGEN" ]; then
+    echo "[gateway] this squid build has no SSL-bump support."
+    echo "          install the SSL build:  apt-get install -y squid-openssl"
+    return 1
+  fi
+  https_setup_ca
+  if ! https_in_conf; then
+    {
+      echo ''
+      echo '# HTTPS interception (SSL-bump) — added by: sentinel gateway https on'
+      echo "https_port $SQUID_SPORT intercept ssl-bump cert=$SSL_DIR/ca.pem generate-host-certificates=on dynamic_cert_mem_cache_size=4MB"
+      echo "sslcrtd_program $CERTGEN -s $SSL_DB -M 4MB"
+      echo 'acl step1 at_step SslBump1'
+      echo 'ssl_bump peek step1'
+      echo 'ssl_bump bump all'
+      echo 'tls_outgoing_options cafile=/etc/ssl/certs/ca-certificates.crt'
+    } >> "$SQUID_CONF"
+  fi
+  systemctl restart squid >/dev/null 2>&1 || true
+  apply_redirects
+  echo "[gateway] HTTPS interception ON."
+  echo "[gateway] Clients MUST trust the gateway CA or they'll get cert errors:"
+  echo "          run 'sentinel gateway ca' and install it on each device."
+}
+
+https_disable() {
+  # Strip the ssl-bump block (from the marker comment down to its last line).
+  sed -i '/HTTPS interception (SSL-bump)/,/^tls_outgoing_options/d' "$SQUID_CONF" 2>/dev/null || true
+  systemctl restart squid >/dev/null 2>&1 || true
+  apply_redirects   # drops the :443 redirect now that https_in_conf is false
+  echo "[gateway] HTTPS interception OFF (HTTP scanning still active)."
+}
+
+gw_ca() {
+  [ -f "$SSL_DIR/ca.crt" ] || { echo "No CA yet — run 'sentinel gateway https on' first."; return 1; }
+  echo "Gateway CA: $SSL_DIR/ca.crt"
+  echo "Install on a Linux client:"
+  echo "    cp sentinel-ca.crt /usr/local/share/ca-certificates/ && update-ca-certificates"
+  echo "Install on Windows: import into 'Trusted Root Certification Authorities'."
+  echo "----------------------------- copy below -----------------------------"
+  cat "$SSL_DIR/ca.crt"
+}
+
+gw_set() {
+  local k="${1:-}" v="${2:-}"
+  [ -n "$k" ] || { echo "usage: sentinel gateway set KEY VALUE"; return 1; }
+  install -d -m 700 "$(dirname "$CONF")"
+  touch "$CONF"; sed -i "/^$k=/d" "$CONF"; echo "$k=$v" >> "$CONF"
+  echo "[gateway] set $k=$v  (run 'sentinel gateway up' to apply)"
+}
+
+gw_config() { echo "# $CONF"; cat "$CONF" 2>/dev/null || echo "(none)"; }
+
+case "${1:-status}" in
+  up|on|start)   gw_up ;;
+  down|off|stop) gw_down ;;
+  https)         case "${2:-on}" in off|down|disable) https_disable ;; *) https_enable ;; esac ;;
+  ca|cert)       gw_ca ;;
+  set)           gw_set "${2:-}" "${3:-}" ;;
+  config|show)   gw_config ;;
+  status|*)      gw_status ;;
+esac

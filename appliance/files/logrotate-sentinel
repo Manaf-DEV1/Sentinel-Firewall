@@ -1,0 +1,30 @@
+# SentinelFirewall log rotation — installed to /etc/logrotate.d/sentinel.
+# The firewall holds sentinel.log open and writes continuously, so we use
+# copytruncate (copy + truncate in place) instead of rename+create — that way
+# the running process keeps writing without needing a reopen/SIGHUP.
+#
+# Caps the log at ~50 MB, keeps a compressed week of history. (A month of normal
+# logging is small now that the per-socket [API/DIAG] debug spam is gated off by
+# default behind SENTINEL_API_DIAG; this is the belt-and-braces safety net.)
+/var/log/sentinel/sentinel.log {
+    daily
+    rotate 7
+    size 50M
+    missingok
+    notifempty
+    compress
+    delaycompress
+    copytruncate
+    su root root
+}
+
+# The audit log (if present) — keep longer, never lose it.
+/var/log/sentinel/audit.log {
+    weekly
+    rotate 12
+    missingok
+    notifempty
+    compress
+    copytruncate
+    su root root
+}

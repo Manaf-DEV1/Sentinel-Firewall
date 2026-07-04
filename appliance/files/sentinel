@@ -1,0 +1,176 @@
+#!/usr/bin/env bash
+# ============================================================================
+#  sentinel — the SentinelFirewall operator console.
+#
+#  One friendly command surface so operators never type raw systemctl/journalctl.
+#  Bare words (logs, status, gui, help, …) are wired as shell functions in
+#  /etc/profile.d/sentinel.sh; this script is the engine behind them.
+# ============================================================================
+set -uo pipefail
+
+SVC="sentinel"
+LOG="/var/log/sentinel/sentinel.log"
+BIN="/opt/sentinel/sentinel"
+GUI="/opt/sentinel/sentinel-gui"
+ENVF="/etc/sentinel/sentinel.env"
+KEYF="/etc/sentinel/initial-api-key.txt"
+GUIDE="/opt/sentinel/USAGE.md"
+API="https://127.0.0.1:8443"
+
+c_grn='\033[1;32m'; c_red='\033[1;31m'; c_yel='\033[1;33m'; c_cyn='\033[1;36m'; c_0='\033[0m'
+
+# Commands that need root re-exec via sudo (passwordless — see sudoers.d/sentinel).
+needs_root() { case " status logs start stop restart enable disable key net update monitor fingerprint license activate gateway _readkey " in *" $1 "*) return 0;; esac; return 1; }
+[ "${1:-}" ] && needs_root "$1" && [ "$(id -u)" -ne 0 ] && exec sudo -n "$0" "$@"
+
+# Return ONLY the key — the file has '#' comment header lines + a blank line before
+# the key; `cat`-ing the whole thing made the GUI send a multi-line garbage Bearer
+# token → 401 on /api/v1/status (Overview showed dashes while Live Log, which reads
+# the log file directly, worked).
+api_key() { [ -r "$KEYF" ] && grep -vE '^#|^$' "$KEYF" 2>/dev/null | tail -1; }
+
+cmd="${1:-help}"; shift || true
+case "$cmd" in
+
+  help|--help|-h|menu)
+    printf "${c_cyn}SentinelFirewall — operator commands${c_0}\n\n"
+    printf "  ${c_grn}status${c_0}        firewall + service health\n"
+    printf "  ${c_grn}logs${c_0} [N|-f]   show logs   (default: live follow; 'logs 100' = last 100)\n"
+    printf "  ${c_grn}gui${c_0}           launch the graphical console\n"
+    printf "  ${c_grn}monitor${c_0}       live threat monitor (recent verdicts + blocks)\n"
+    printf "  ${c_grn}start${c_0} / ${c_grn}stop${c_0} / ${c_grn}restart${c_0}   control the firewall service\n"
+    printf "  ${c_grn}enable${c_0} / ${c_grn}disable${c_0}        run on boot or not\n"
+    printf "  ${c_grn}key${c_0} [sk-ant-…] set / show the Claude AI key\n"
+    printf "  ${c_grn}license${c_0}       license status\n"
+    printf "  ${c_grn}activate${c_0}      activate / renew online (enter server + login code)\n"
+    printf "  ${c_grn}fingerprint${c_0}   this machine's license fingerprint\n"
+    printf "  ${c_grn}net${c_0}           network setup\n"
+    printf "  ${c_grn}gateway${c_0} on|off|status   transparent inline gateway (scan LAN downloads)\n"
+    printf "  ${c_grn}update${c_0}        refresh threat signatures\n"
+    printf "  ${c_grn}guide${c_0}         full operator guide (how to use everything)\n"
+    printf "  ${c_grn}version${c_0}       version info\n\n"
+    printf "  Type the command alone (e.g. ${c_grn}logs${c_0}) — no sudo needed.\n"
+    ;;
+
+  guide|manual|docs)
+    if [ -r "$GUIDE" ]; then
+      if command -v less >/dev/null 2>&1; then less -R "$GUIDE"; else cat "$GUIDE"; fi
+    else
+      echo "Operator guide not found at $GUIDE"
+    fi
+    ;;
+
+  status)
+    if systemctl is-active --quiet "$SVC"; then printf "Service:      ${c_grn}● running${c_0}\n"
+    else printf "Service:      ${c_red}● stopped${c_0}\n"; fi
+    up="$(systemctl show -p ActiveEnterTimestamp --value "$SVC" 2>/dev/null)"
+    [ -n "$up" ] && printf "Up since:     %s\n" "$up"
+    printf "License:      "; "$BIN" --check-license 2>/dev/null | awk -F': ' '/^valid/{v=$2}/^reason/{r=$2}END{print (v=="yes"?"valid":"NOT valid — "r)}'
+    if [ -r "$ENVF" ] && grep -q '^ANTHROPIC_API_KEY=..' "$ENVF" 2>/dev/null; then printf "AI key:       ${c_grn}set${c_0}\n"; else printf "AI key:       ${c_yel}not set${c_0} (run 'key sk-ant-…')\n"; fi
+    if [ -r "$LOG" ]; then
+      b=$(grep -ac 'HIGH_CONFIDENCE_MALICIOUS\|auto-removed' "$LOG" 2>/dev/null)
+      printf "Threats blocked (this log): ${c_red}%s${c_0}\n" "${b:-0}"
+    fi
+    ip -brief addr show scope global 2>/dev/null | awk '{printf "Network:      %s  %s\n",$1,$3}'
+    ;;
+
+  logs)
+    [ -r "$LOG" ] || { journalctl -u "$SVC" "${1:--f}"; exit; }
+    case "${1:-}" in
+      ""|-f|follow) printf "${c_cyn}…live log (Ctrl-C to stop)…${c_0}\n"; tail -n 30 -f "$LOG" ;;
+      *[0-9]*)      tail -n "$1" "$LOG" ;;
+      *)            tail -n 50 "$LOG" ;;
+    esac
+    ;;
+
+  monitor)
+    [ -r "$LOG" ] || { echo "no log yet"; exit; }
+    printf "${c_cyn}…live threat monitor (Ctrl-C to stop)…${c_0}\n"
+    tail -n 0 -f "$LOG" | grep --line-buffered -E 'MALICIOUS|BLOCK|verdict=|ArchiveExpansion|AI-Arbiter|ReconAI|AIDefense|RedTeam'
+    ;;
+
+  gui)
+    if [ ! -x "$GUI" ]; then echo "GUI binary not present on this image."; exit 1; fi
+    if ! command -v startx >/dev/null 2>&1; then
+      printf "${c_yel}The graphical console isn't installed on this image yet.${c_0}\n"
+      printf "It will be available after the next appliance rebuild (the minimal display is added there).\n"
+      exit 1
+    fi
+    # gui runs as the operator (X as root is discouraged); fetch the root-only API
+    # key via the passwordless privileged reader.
+    export SENTINEL_API_KEY="$(sudo -n /usr/local/sbin/sentinel _readkey 2>/dev/null)"
+    export SENTINEL_GUI_FULLSCREEN=1
+    printf "Launching the Sentinel console…  (close the window to return to the terminal)\n"
+    startx "$GUI" -- -nolisten tcp >/tmp/sentinel-gui.log 2>&1
+    ;;
+
+  start)    systemctl start   "$SVC" && echo "started";;
+  stop)     systemctl stop    "$SVC" && echo "stopped";;
+  restart)  systemctl restart "$SVC" && echo "restarted";;
+  enable)   systemctl enable  "$SVC" && echo "will start on boot";;
+  disable)  systemctl disable "$SVC" && echo "will NOT start on boot";;
+
+  key)
+    if [ -z "${1:-}" ]; then
+      if [ -r "$ENVF" ] && grep -q '^ANTHROPIC_API_KEY=..' "$ENVF"; then echo "AI key is set."; else echo "AI key is NOT set. Usage: key sk-ant-…"; fi
+      exit
+    fi
+    install -d -m 700 /etc/sentinel
+    if [ -f "$ENVF" ]; then sed -i '/^ANTHROPIC_API_KEY=/d' "$ENVF"; fi
+    echo "ANTHROPIC_API_KEY=$1" >> "$ENVF"; chmod 600 "$ENVF"
+    systemctl restart "$SVC"
+    printf "${c_grn}AI key saved and firewall restarted.${c_0}\n"
+    ;;
+
+  license)      "$BIN" --check-license ;;
+  fingerprint)  "$BIN" --print-fingerprint ;;
+  activate)     /usr/local/sbin/sentinel-activate ;;
+  _readkey)     api_key ;;   # internal: print the root-only API key (used by 'gui')
+
+  gateway)
+    GW=/usr/local/sbin/sentinel-gateway
+    [ -x "$GW" ] || { echo "gateway helper not installed on this image (rebuild needed)."; exit 1; }
+    case "${1:-status}" in
+      on|up|start)
+        "$GW" up
+        systemctl enable sentinel-gateway >/dev/null 2>&1 && printf "${c_grn}Gateway enabled — it will come up automatically on boot.${c_0}\n"
+        ;;
+      off|down|stop)
+        "$GW" down
+        systemctl disable sentinel-gateway >/dev/null 2>&1
+        printf "${c_yel}Gateway disabled (won't start on boot).${c_0}\n"
+        ;;
+      https|ssl|bump|ca|cert|set|config|show)
+        "$GW" "$@"   # pass HTTPS/CA/config subcommands straight to the helper
+        ;;
+      status|*)
+        "$GW" status
+        ;;
+    esac
+    ;;
+
+  net)
+    if command -v nmtui >/dev/null 2>&1; then nmtui
+    else
+      echo "Current network:"; ip -brief addr; echo
+      echo "(The guided network setup tool is added in a later build. For now edit"
+      echo " /etc/systemd/network/10-eth.network or use 'ip'.)"
+    fi
+    ;;
+
+  update)
+    echo "Refreshing threat signatures (ClamAV)…"
+    systemctl stop clamav-freshclam 2>/dev/null
+    freshclam || true
+    systemctl start clamav-freshclam 2>/dev/null
+    systemctl restart clamav-daemon 2>/dev/null
+    echo "done."
+    ;;
+
+  version)
+    "$BIN" --version 2>/dev/null || echo "SentinelFirewall"
+    ;;
+
+  *)
+    printf "${c_red}unknown command: %s${c_0}\n" "$cmd"; "$0" help; exit 1 ;;
+esac

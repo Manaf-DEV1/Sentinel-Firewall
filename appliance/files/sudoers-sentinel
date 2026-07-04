@@ -1,0 +1,3 @@
+# Let appliance operators (the sudo group) run the Sentinel console without a
+# password prompt, so `logs`, `status`, etc. are instant. Scoped to one binary.
+%sudo ALL=(root) NOPASSWD: /usr/local/sbin/sentinel

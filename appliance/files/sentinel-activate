@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# ============================================================================
+#  sentinel-activate — appliance side of online activation.
+#
+#  Phones the vendor control server with this machine's fingerprint + the
+#  operator's login code, receives a short-lived signed license, installs it at
+#  /etc/sentinel/license.key, and (re)starts the firewall. Run interactively the
+#  first time (`sentinel activate`) and on a timer thereafter to renew the lease.
+#  Revoking the code on the server → renewal fails → the short license expires →
+#  the firewall refuses to start. That's the remote kill.
+# ============================================================================
+set -uo pipefail
+CONF=/etc/sentinel/activation.conf
+LIC=/etc/sentinel/license.key
+BIN=/opt/sentinel/sentinel
+INTERACTIVE=0; [ -t 0 ] && INTERACTIVE=1
+
+[ "$(id -u)" -eq 0 ] || { echo "run as root (sudo)"; exit 1; }
+
+# First-run setup needs the operator to supply the server + login code (network).
+if [ ! -f "$CONF" ]; then
+  if [ "$INTERACTIVE" != 1 ]; then
+    echo "[activate] not configured yet — run 'sentinel activate' from a console to enter your server + login code." >&2
+    exit 2
+  fi
+  echo "──────────────────────────────────────────────"
+  echo "  SentinelFirewall — activation"
+  echo "──────────────────────────────────────────────"
+  read -rp "  Control server URL (https://…): " URL
+  read -rp "  Login code: " CODE
+  install -d -m 700 /etc/sentinel
+  printf 'SERVER=%s\nCODE=%s\n' "$URL" "$CODE" > "$CONF"; chmod 600 "$CONF"
+fi
+# shellcheck disable=SC1090
+. "$CONF"
+[ -n "${SERVER:-}" ] && [ -n "${CODE:-}" ] || { echo "[activate] $CONF is missing SERVER/CODE"; exit 1; }
+
+FP="$("$BIN" --print-fingerprint)" || { echo "[activate] cannot compute fingerprint (run as root)"; exit 1; }
+
+resp="$(curl -fsS --max-time 20 -X POST "$SERVER/api/activate" \
+        -H 'Content-Type: application/json' \
+        -d "{\"fingerprint\":\"$FP\",\"login_code\":\"$CODE\"}" 2>/dev/null)" || {
+  echo "[activate] FAILED — server unreachable or code rejected."
+  # Note: if the existing local license is still within its lease, the firewall
+  # keeps running until it expires (the grace window). Only a real revoke/expiry
+  # stops it.
+  exit 1
+}
+
+# Pull the license out of the JSON (jq preferred, python3 fallback).
+lic="$(printf '%s' "$resp" | jq -r '.license' 2>/dev/null)"
+[ -z "$lic" ] || [ "$lic" = "null" ] && \
+  lic="$(printf '%s' "$resp" | python3 -c 'import sys,json;print(json.load(sys.stdin).get("license",""))' 2>/dev/null)"
+[ -n "$lic" ] || { echo "[activate] no license in server response"; exit 1; }
+
+printf '%s' "$lic" > "$LIC"; chmod 600 "$LIC"
+exp="$(printf '%s' "$resp" | jq -r '.expires' 2>/dev/null)"
+echo "[activate] OK — licensed until ${exp:-(see license)}. Restarting firewall…"
+systemctl restart sentinel 2>/dev/null || true
+"$BIN" --check-license 2>/dev/null || true
