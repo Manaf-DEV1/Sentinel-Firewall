@@ -10,8 +10,8 @@ Clean stuff gets through in under a second. Real threats get caught, attributed,
 
  Scores (real, from the test suite)
 
-Detection: 40/40 (100%)** — including polymorphic and AI-mutated samples
-False positives: 0/5 (0%)** — clean JPEGs, PDFs, ZIPs never flagged
+Detection: 40/40 (100%) — including polymorphic and AI-mutated samples
+False positives: 0/5 (0%) — clean JPEGs, PDFs, ZIPs never flagged
 Fuzz / robustness: 103 malformed inputs → 0 crashes**
 Attack surface: control plane loopback-only**, only honeypot decoys exposed to network
 
