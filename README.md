@@ -39,4 +39,4 @@ Not built for enterprise throughput — it's a single-host engine (~8 concurrent
 
 Still in test version, rough edges exist.
 
-Built by Manaf AL-Dulaimi. More in the docs if you want the deep dive.
+Built by Manaf. More in the docs if you want the deep dive.
