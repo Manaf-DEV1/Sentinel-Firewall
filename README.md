@@ -12,8 +12,8 @@ Clean stuff gets through in under a second. Real threats get caught, attributed,
 
 Detection: 40/40 (100%) — including polymorphic and AI-mutated samples
 False positives: 0/5 (0%) — clean JPEGs, PDFs, ZIPs never flagged
-Fuzz / robustness: 103 malformed inputs → 0 crashes**
-Attack surface: control plane loopback-only**, only honeypot decoys exposed to network
+Fuzz / robustness: 103 malformed inputs → 0 crashes
+Attack surface: control plane loopback-only, only honeypot decoys exposed to network
 
 Tests are all benign (EICAR stand-in payloads). I also test it with real malwares from malware bazaar and it stopped all of it except some apk's and ELF's but it did worked very well . 
 
